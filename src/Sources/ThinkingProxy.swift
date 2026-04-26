@@ -31,6 +31,7 @@ class ThinkingProxy {
     private let stateQueue = DispatchQueue(label: "io.automaze.vibeproxy.thinking-proxy-state")
 
     var vercelConfig = VercelGatewayConfig(enabled: false, apiKey: "")
+    var backendRecoveryHandler: ((@escaping () -> Void) -> Void)?
     
     private enum Config {
         static let hardTokenCap = 32000
@@ -38,6 +39,18 @@ class ThinkingProxy {
         static let headroomRatio = 0.1
         static let vercelGatewayHost = "ai-gateway.vercel.sh"
         static let anthropicVersion = "2023-06-01"
+        static let maxAuthUnavailableRetries = 1
+    }
+
+    private struct ProxyRetryContext {
+        let method: String
+        let path: String
+        let version: String
+        let headers: [(String, String)]
+        let body: String
+        let thinkingEnabled: Bool
+        let retryWithApiPrefix: Bool
+        let authUnavailableRetryCount: Int
     }
     
     /**
@@ -699,7 +712,17 @@ class ThinkingProxy {
     /**
      Forwards the request to CLIProxyAPI on port 8318 (pass-through for non-thinking requests)
      */
-    private func forwardRequest(method: String, path: String, version: String, headers: [(String, String)], body: String, thinkingEnabled: Bool = false, originalConnection: NWConnection, retryWithApiPrefix: Bool = false) {
+    private func forwardRequest(
+        method: String,
+        path: String,
+        version: String,
+        headers: [(String, String)],
+        body: String,
+        thinkingEnabled: Bool = false,
+        originalConnection: NWConnection,
+        retryWithApiPrefix: Bool = false,
+        authUnavailableRetryCount: Int = 0
+    ) {
         // Create connection to CLIProxyAPI
         guard let port = NWEndpoint.Port(rawValue: targetPort) else {
             NSLog("[ThinkingProxy] Invalid target port: %d", targetPort)
@@ -773,7 +796,21 @@ class ThinkingProxy {
                                                                  method: method, path: path, version: version, 
                                                                  headers: headers, body: body)
                             } else {
-                                self.receiveResponse(from: targetConnection, originalConnection: originalConnection)
+                                let retryContext = ProxyRetryContext(
+                                    method: method,
+                                    path: path,
+                                    version: version,
+                                    headers: headers,
+                                    body: body,
+                                    thinkingEnabled: thinkingEnabled,
+                                    retryWithApiPrefix: retryWithApiPrefix,
+                                    authUnavailableRetryCount: authUnavailableRetryCount
+                                )
+                                self.receiveResponse(
+                                    from: targetConnection,
+                                    originalConnection: originalConnection,
+                                    retryContext: retryContext
+                                )
                             }
                         }
                     }))
@@ -864,15 +901,24 @@ class ThinkingProxy {
      Receives response from CLIProxyAPI
      Starts the streaming loop for response data
      */
-    private func receiveResponse(from targetConnection: NWConnection, originalConnection: NWConnection) {
+    private func receiveResponse(
+        from targetConnection: NWConnection,
+        originalConnection: NWConnection,
+        retryContext: ProxyRetryContext? = nil
+    ) {
         // Start the streaming loop
-        streamNextChunk(from: targetConnection, to: originalConnection)
+        streamNextChunk(from: targetConnection, to: originalConnection, retryContext: retryContext, inspectForRetry: true)
     }
     
     /**
      Streams response chunks iteratively (uses async scheduling instead of recursion to avoid stack buildup)
      */
-    private func streamNextChunk(from targetConnection: NWConnection, to originalConnection: NWConnection) {
+    private func streamNextChunk(
+        from targetConnection: NWConnection,
+        to originalConnection: NWConnection,
+        retryContext: ProxyRetryContext? = nil,
+        inspectForRetry: Bool = false
+    ) {
         targetConnection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
             guard let self = self else { return }
             
@@ -884,6 +930,30 @@ class ThinkingProxy {
             }
             
             if let data = data, !data.isEmpty {
+                if inspectForRetry,
+                   self.shouldRecoverAndRetryAuthUnavailable(data),
+                   let retryContext,
+                   retryContext.authUnavailableRetryCount < Config.maxAuthUnavailableRetries,
+                   let backendRecoveryHandler = self.backendRecoveryHandler {
+                    NSLog("[ThinkingProxy] Codex auth_unavailable from CLIProxyAPI; recovering backend and retrying request once")
+                    targetConnection.cancel()
+                    backendRecoveryHandler { [weak self] in
+                        guard let self else { return }
+                        self.forwardRequest(
+                            method: retryContext.method,
+                            path: retryContext.path,
+                            version: retryContext.version,
+                            headers: retryContext.headers,
+                            body: retryContext.body,
+                            thinkingEnabled: retryContext.thinkingEnabled,
+                            originalConnection: originalConnection,
+                            retryWithApiPrefix: retryContext.retryWithApiPrefix,
+                            authUnavailableRetryCount: retryContext.authUnavailableRetryCount + 1
+                        )
+                    }
+                    return
+                }
+
                 // Forward response chunk to original client
                 originalConnection.send(content: data, completion: .contentProcessed({ sendError in
                     if let sendError = sendError {
@@ -898,7 +968,7 @@ class ThinkingProxy {
                         }))
                     } else {
                         // Schedule next iteration of the streaming loop
-                        self.streamNextChunk(from: targetConnection, to: originalConnection)
+                        self.streamNextChunk(from: targetConnection, to: originalConnection, retryContext: retryContext)
                     }
                 }))
             } else if isComplete {
@@ -909,6 +979,16 @@ class ThinkingProxy {
                 }))
             }
         }
+    }
+
+    private func shouldRecoverAndRetryAuthUnavailable(_ data: Data) -> Bool {
+        guard let response = String(data: data, encoding: .utf8) else {
+            return false
+        }
+
+        return response.contains("auth_unavailable") &&
+            response.contains("no auth available") &&
+            response.contains("providers=codex")
     }
     
     /**

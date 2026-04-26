@@ -95,6 +95,8 @@ class ServerManager: ObservableObject {
     private var activeConfigPath = ""
     private var isRestartingForConfigUpdate = false
     private var isResolvingConfigUpdate = false
+    private var isRecoveringAfterAuthUnavailable = false
+    private var pendingAuthUnavailableRecoveryCompletions: [() -> Void] = []
     private var hasPendingConfigUpdate = false
     private var observedConfigInputsFingerprint = ""
     
@@ -343,6 +345,47 @@ class ServerManager: ObservableObject {
                 NotificationCenter.default.post(name: .serverStatusChanged, object: nil)
                 completion?()
             }
+        }
+    }
+
+    func recoverAfterAuthUnavailable(completion: @escaping () -> Void) {
+        let runRecovery = {
+            if self.isRecoveringAfterAuthUnavailable {
+                self.pendingAuthUnavailableRecoveryCompletions.append(completion)
+                return
+            }
+
+            self.isRecoveringAfterAuthUnavailable = true
+            self.pendingAuthUnavailableRecoveryCompletions = [completion]
+            self.addLog("⚠️ Codex auth became unavailable; restarting backend before retry")
+
+            let finish: () -> Void = { [weak self] in
+                guard let self else { return }
+                let completions = self.pendingAuthUnavailableRecoveryCompletions
+                self.pendingAuthUnavailableRecoveryCompletions = []
+                self.isRecoveringAfterAuthUnavailable = false
+                completions.forEach { $0() }
+            }
+
+            let startBackend = {
+                self.start { _ in
+                    finish()
+                }
+            }
+
+            if self.isRunning {
+                self.stop {
+                    startBackend()
+                }
+            } else {
+                startBackend()
+            }
+        }
+
+        if Thread.isMainThread {
+            runRecovery()
+        } else {
+            DispatchQueue.main.async(execute: runRecovery)
         }
     }
     

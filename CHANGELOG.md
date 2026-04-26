@@ -4,6 +4,15 @@ All notable changes to VibeProxy will be documented in this file.
 
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Updated
+- **CLIProxyAPI 6.9.38** - Updates the bundled backend to include GPT image generation support and GPT-5.5 Codex model handling.
+
+### Fixed
+- Recover from intermittent Codex `auth_unavailable` responses by restarting the backend and retrying the request once.
+- Treat built-in OAuth credential files as config inputs so Codex auth refreshes trigger backend re-evaluation.
+
 ## [1.8.50] - 2026-01-13
 
 ## [1.8.138] - 2026-04-17

@@ -2,6 +2,15 @@ import Foundation
 import CryptoKit
 
 enum ConfigInputFingerprint {
+    private static let builtinOAuthCredentialPrefixes = [
+        "antigravity-",
+        "claude-",
+        "codex-",
+        "github-copilot-",
+        "gemini-",
+        "qwen-"
+    ]
+
     static func relevantFileURLs(
         in directoryURL: URL,
         userConfigFilename: String = "config.yaml",
@@ -26,7 +35,9 @@ enum ConfigInputFingerprint {
             guard file.pathExtension == "json" else {
                 return false
             }
-            return name.hasPrefix("zai-") || name.hasPrefix("openai-compat-")
+            return name.hasPrefix("zai-") ||
+                name.hasPrefix("openai-compat-") ||
+                builtinOAuthCredentialPrefixes.contains { name.hasPrefix($0) }
         }
         .sorted { $0.lastPathComponent < $1.lastPathComponent }
 

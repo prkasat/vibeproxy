@@ -40,6 +40,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
         serverManager.onVercelConfigChanged = { [weak self] in
             self?.syncVercelConfig()
         }
+        thinkingProxy.backendRecoveryHandler = { [weak self] completion in
+            guard let self else {
+                completion()
+                return
+            }
+            self.serverManager.recoverAfterAuthUnavailable(completion: completion)
+        }
         
         // Warm commonly used icons to avoid first-use disk hits
         preloadIcons()

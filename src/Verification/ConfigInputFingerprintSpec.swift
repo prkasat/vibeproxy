@@ -5,12 +5,14 @@ struct ConfigInputFingerprintSpec {
     static func main() {
         let recorder = FailureRecorder()
 
-        run("fingerprint includes config and managed API key files only", recorder: recorder) {
+        run("fingerprint includes config, managed API keys, and OAuth credentials", recorder: recorder) {
             withTemporaryDirectory(recorder: recorder) { directoryURL in
                 writeText("port: 8317\n", to: directoryURL.appendingPathComponent("config.yaml"), recorder: recorder)
                 writeText("{\"type\":\"zai\",\"api_key\":\"zai-1\"}\n", to: directoryURL.appendingPathComponent("zai-a.json"), recorder: recorder)
                 writeText("{\"type\":\"openai-compat\",\"provider\":\"nvidia\",\"api_key\":\"nvapi-1\"}\n", to: directoryURL.appendingPathComponent("openai-compat-nvidia-a.json"), recorder: recorder)
                 writeText("{\"type\":\"claude\"}\n", to: directoryURL.appendingPathComponent("claude.json"), recorder: recorder)
+                writeText("{\"type\":\"codex\"}\n", to: directoryURL.appendingPathComponent("codex-user-pro.json"), recorder: recorder)
+                writeText("{\"type\":\"claude\"}\n", to: directoryURL.appendingPathComponent("claude-user.json"), recorder: recorder)
                 writeText("generated: true\n", to: directoryURL.appendingPathComponent("merged-config.yaml"), recorder: recorder)
 
                 let urls = ConfigInputFingerprint.relevantFileURLs(in: directoryURL)
@@ -18,8 +20,8 @@ struct ConfigInputFingerprintSpec {
 
                 expectEqual(
                     names,
-                    ["config.yaml", "openai-compat-nvidia-a.json", "zai-a.json"],
-                    "only additive config and managed API key files should affect the fingerprint",
+                    ["config.yaml", "claude-user.json", "codex-user-pro.json", "openai-compat-nvidia-a.json", "zai-a.json"],
+                    "runtime auth inputs should affect the fingerprint while generated files are ignored",
                     recorder: recorder
                 )
             }
@@ -68,6 +70,23 @@ struct ConfigInputFingerprintSpec {
                     before,
                     after,
                     "changing a managed provider credential should trigger config re-evaluation",
+                    recorder: recorder
+                )
+            }
+        }
+
+        run("fingerprint changes when built-in OAuth credentials change", recorder: recorder) {
+            withTemporaryDirectory(recorder: recorder) { directoryURL in
+                let credentialURL = directoryURL.appendingPathComponent("codex-user-pro.json")
+                writeText("{\"type\":\"codex\",\"disabled\":false}\n", to: credentialURL, recorder: recorder)
+                let before = ConfigInputFingerprint.compute(in: directoryURL)
+                writeText("{\"type\":\"codex\",\"disabled\":true}\n", to: credentialURL, recorder: recorder)
+                let after = ConfigInputFingerprint.compute(in: directoryURL)
+
+                expectNotEqual(
+                    before,
+                    after,
+                    "changing a built-in OAuth credential should trigger config re-evaluation",
                     recorder: recorder
                 )
             }
